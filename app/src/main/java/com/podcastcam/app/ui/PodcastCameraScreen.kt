@@ -293,14 +293,21 @@ private fun LiveControls(
         Box(Modifier.weight(1f)) {
             Surface(color = Ink, shape = HudShape) {
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("MIC LEVEL", color = Muted, style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        when {
+                            state.voiceDetected -> "MIC · VOICE"
+                            else -> "MIC LEVEL"
+                        },
+                        color = if (state.voiceDetected) ReadyColor else Muted,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                     LinearProgressIndicator(
                         progress = { state.audioLevel }, modifier = Modifier.width(92.dp),
                         color = HostColor, trackColor = Color(0xFF434D5E),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SpeakingDot("Host", state.hostSpeaking, HostColor)
-                        SpeakingDot("Guest", state.guestSpeaking, GuestColor)
+                        SpeakingDot("Host", state.hostFace != null, state.hostSpeaking, HostColor)
+                        SpeakingDot("Guest", state.guestFace != null, state.guestSpeaking, GuestColor)
                     }
                 }
             }
@@ -335,10 +342,17 @@ private fun LiveControls(
 }
 
 @Composable
-private fun SpeakingDot(label: String, active: Boolean, color: Color) {
+private fun SpeakingDot(label: String, visible: Boolean, active: Boolean, color: Color) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(7.dp).background(if (active) color else Color(0xFF667284), CircleShape)
-            .semantics { contentDescription = if (active) "$label speaking" else "$label quiet" })
+        Box(Modifier.size(7.dp).background(
+            if (active) color else if (visible) Color(0xFF667284) else Color.Transparent, CircleShape,
+        ).semantics {
+            contentDescription = when {
+                active -> "$label speaking"
+                visible -> "$label quiet"
+                else -> "$label not detected"
+            }
+        })
         Text(label, color = if (active) color else Muted, style = MaterialTheme.typography.labelSmall)
     }
 }

@@ -11,11 +11,10 @@ import androidx.lifecycle.viewModelScope
 import com.podcastcam.app.camera.PodcastCameraController
 import com.podcastcam.app.director.AudioMonitor
 import com.podcastcam.app.director.DetectedFace
-import com.podcastcam.app.director.DirectorInput
 import com.podcastcam.app.director.DirectorState
-import com.podcastcam.app.director.DirectorStateMachine
 import com.podcastcam.app.director.FaceAnalysisResult
 import com.podcastcam.app.director.FaceSpeakerAnalyzer
+import com.podcastcam.app.director.PhoneSpeechDirector
 import com.podcastcam.app.model.CropRect
 import com.podcastcam.app.model.FramingConfig
 import com.podcastcam.app.model.ShotType
@@ -50,6 +49,7 @@ data class PodcastUiState(
     val hostSpeaking: Boolean = false,
     val guestSpeaking: Boolean = false,
     val audioLevel: Float = 0f,
+    val voiceDetected: Boolean = false,
     val statusBanner: String? = null,
     val errorBanner: String? = null,
 )
@@ -58,7 +58,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private val mutableState = MutableStateFlow(PodcastUiState(DeviceSafeguards.read(application)))
     val uiState: StateFlow<PodcastUiState> = mutableState.asStateFlow()
 
-    private var director = DirectorStateMachine()
+    private var director = PhoneSpeechDirector()
     private var session: CameraSession? = null
     private var recordingSession: CameraSession? = null
     private var startedAtMs = 0L
@@ -119,12 +119,13 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         recordingSession = live
         try {
             live.monitor.stop()
+            director.clearAudio()
             live.camera.startRecording()
             startedAtMs = SystemClock.elapsedRealtime()
             mutableState.update {
                 it.copy(
                     recordingState = RecordingState.RECORDING, elapsedSeconds = 0L, audioLevel = 0f,
-                    statusBanner = null, errorBanner = null,
+                    voiceDetected = false, statusBanner = null, errorBanner = null,
                 )
             }
         } catch (error: Exception) {
@@ -231,9 +232,9 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         if (recordingSession === live) stopRecording()
         live.monitor.stop()
         val override = mutableState.value.manualOverride
-        director = DirectorStateMachine()
+        director = PhoneSpeechDirector()
         applyDirector(director.setManualOverride(override))
-        mutableState.update { it.copy(hostFace = null, guestFace = null, audioLevel = 0f) }
+        mutableState.update { it.copy(hostFace = null, guestFace = null, audioLevel = 0f, voiceDetected = false) }
     }
 
     private fun disconnect(live: CameraSession) {
@@ -251,9 +252,10 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private fun finishRecording(live: CameraSession, result: Result<Uri>) {
         if (recordingSession !== live) return
         recordingSession = null
+        director.clearAudio()
         mutableState.update {
             it.copy(
-                recordingState = RecordingState.IDLE, audioLevel = 0f,
+                recordingState = RecordingState.IDLE, audioLevel = 0f, voiceDetected = false,
                 statusBanner = if (result.isSuccess) "Saved to Movies/PodcastCam." else null,
                 errorBanner = result.exceptionOrNull()?.let { error -> error.message ?: "Unable to save the recording." },
             )
@@ -272,12 +274,11 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
     private fun acceptFaces(live: CameraSession, result: FaceAnalysisResult) {
         if (session !== live || !live.foreground) return
-        val state = mutableState.value
-        mutableState.update { it.copy(hostFace = result.hostFace, guestFace = result.guestFace) }
-        applyDirector(director.update(DirectorInput(
-            result.timestampMs, result.hostFace?.mouthActivity ?: 0f,
-            result.guestFace?.mouthActivity ?: 0f, state.audioLevel,
-        )))
+        val now = SystemClock.elapsedRealtime()
+        mutableState.update {
+            it.copy(hostFace = result.hostFace, guestFace = result.guestFace, voiceDetected = director.hasRecentVoice(now))
+        }
+        applyDirector(director.update(now, result.hostFace?.mouthActivity ?: 0f, result.guestFace?.mouthActivity ?: 0f))
     }
 
     private fun applyDirector(state: DirectorState) {
@@ -295,7 +296,11 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         mutableState.update { it.copy(framingConfig = config) }
     }
 
-    private fun updateAudio(level: Float) = mutableState.update { it.copy(audioLevel = level) }
+    private fun updateAudio(level: Float) {
+        val now = SystemClock.elapsedRealtime()
+        director.onAudioLevel(now, level)
+        mutableState.update { it.copy(audioLevel = level, voiceDetected = director.hasRecentVoice(now)) }
+    }
 
     private fun elapsedSeconds(now: Long = SystemClock.elapsedRealtime()): Long = (now - startedAtMs) / 1000L
 
