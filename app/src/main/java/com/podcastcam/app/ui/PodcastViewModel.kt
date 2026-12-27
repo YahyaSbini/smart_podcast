@@ -19,6 +19,7 @@ import com.podcastcam.app.director.FaceSpeakerAnalyzer
 import com.podcastcam.app.director.PhoneSpeechDirector
 import com.podcastcam.app.model.CropRect
 import com.podcastcam.app.model.FramingConfig
+import com.podcastcam.app.model.NormalizedBounds
 import com.podcastcam.app.model.ShotType
 import com.podcastcam.app.model.TransitionMode
 import com.podcastcam.app.util.DeviceHealth
@@ -50,6 +51,8 @@ data class PodcastUiState(
     val guestFace: DetectedFace? = null,
     val hostSpeaking: Boolean = false,
     val guestSpeaking: Boolean = false,
+    val showFaceTracking: Boolean = true,
+    val previewCrop: NormalizedBounds? = null,
     val audioLevel: Float = 0f,
     val voiceDetected: Boolean = false,
     val diagnosticsVisible: Boolean = false,
@@ -77,7 +80,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         live.camera.setTargetRotation(rotation)
         if (live.surface === surface) return
         live.surface = surface
-        mutableState.update { it.copy(cameraReady = false) }
+        mutableState.update { it.copy(cameraReady = false, previewCrop = null) }
         live.camera.setPreviewSurface(surface)
     }
 
@@ -106,6 +109,10 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         mutableState.update { it.copy(diagnosticsVisible = !it.diagnosticsVisible) }
     }
 
+    fun toggleFaceTracking() {
+        mutableState.update { it.copy(showFaceTracking = !it.showFaceTracking) }
+    }
+
     fun startSimulation() {
         val state = mutableState.value
         if (session?.foreground != true || !state.cameraReady || state.isSetupMode ||
@@ -119,7 +126,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
             val startedAt = SystemClock.elapsedRealtime()
             for (elapsed in 0L..AutoSimulation.DURATION_MS step AutoSimulation.STEP_MS) {
                 delay(startedAt + elapsed - SystemClock.elapsedRealtime())
-                applyDirector(replay.update(AutoSimulation.inputAt(elapsed)))
+                applyDirector(replay.update(AutoSimulation.inputAt(elapsed)), updateSpeaking = false)
             }
             simulation = null
             mutableState.update { it.copy(isSimulating = false) }
@@ -202,12 +209,14 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
             onRecordingFinished = { finishRecording(live, it) },
             onCameraError = {
                 if (session === live) {
-                    mutableState.update { state -> state.copy(cameraReady = false) }
+                    mutableState.update { state -> state.copy(cameraReady = false, previewCrop = null) }
                     showError(it.message ?: "Unable to open the camera.")
                 }
             },
-            onPreviewReady = {
-                if (session === live && live.surface != null) mutableState.update { it.copy(cameraReady = true) }
+            onPreviewCrop = { bounds ->
+                if (session === live && live.surface != null) {
+                    mutableState.update { it.copy(cameraReady = true, previewCrop = bounds) }
+                }
             },
         )
         live.analyzer = FaceSpeakerAnalyzer(
@@ -293,7 +302,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         live.camera.setPreviewSurface(null)
         live.camera.release()
         live.analyzer.close()
-        mutableState.update { it.copy(cameraReady = false) }
+        mutableState.update { it.copy(cameraReady = false, previewCrop = null) }
     }
 
     private fun finishRecording(live: CameraSession, result: Result<Uri>) {
@@ -322,26 +331,30 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private fun acceptFaces(live: CameraSession, result: FaceAnalysisResult) {
         if (session !== live || !live.foreground) return
         val now = SystemClock.elapsedRealtime()
+        val speech = director.update(now, result.hostFace?.mouthActivity ?: 0f, result.guestFace?.mouthActivity ?: 0f)
         mutableState.update {
             it.copy(
                 hostFace = result.hostFace,
                 guestFace = result.guestFace,
+                hostSpeaking = speech.hostSpeaking,
+                guestSpeaking = speech.guestSpeaking,
                 voiceDetected = director.hasRecentVoice(now),
                 analysisFrames = it.analysisFrames + 1,
                 analyzerError = null,
             )
         }
         if (!mutableState.value.isSimulating) {
-            applyDirector(director.update(now, result.hostFace?.mouthActivity ?: 0f, result.guestFace?.mouthActivity ?: 0f))
+            applyDirector(speech)
         }
     }
 
-    private fun applyDirector(state: DirectorState) {
+    private fun applyDirector(state: DirectorState, updateSpeaking: Boolean = true) {
         if (mutableState.value.currentShot != state.currentShot) session?.camera?.setTargetShot(state.currentShot)
         mutableState.update {
             it.copy(
                 currentShot = state.currentShot, manualOverride = state.manualOverride,
-                hostSpeaking = state.hostSpeaking, guestSpeaking = state.guestSpeaking,
+                hostSpeaking = if (updateSpeaking) state.hostSpeaking else it.hostSpeaking,
+                guestSpeaking = if (updateSpeaking) state.guestSpeaking else it.guestSpeaking,
             )
         }
     }

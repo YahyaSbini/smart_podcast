@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.util.Rational
 import android.util.Range
 import android.util.Size
 import android.view.Surface
@@ -13,6 +14,8 @@ import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -22,6 +25,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.podcastcam.app.model.FramingConfig
+import com.podcastcam.app.model.NormalizedBounds
 import com.podcastcam.app.model.ShotType
 import com.podcastcam.app.model.TransitionMode
 import java.util.concurrent.Executors
@@ -32,7 +36,7 @@ class PodcastCameraController(
     private val onAudioLevel: (Float) -> Unit = {},
     private val onRecordingFinished: (Result<Uri>) -> Unit = {},
     private val onCameraError: (Throwable) -> Unit = {},
-    private val onPreviewReady: () -> Unit = {},
+    private val onPreviewCrop: (NormalizedBounds) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val mainExecutor = ContextCompat.getMainExecutor(appContext)
@@ -43,7 +47,7 @@ class PodcastCameraController(
     private val renderer = GlCropRenderer(
         animator,
         onError = { error -> mainExecutor.execute { if (!released) onCameraError(error) } },
-        onPreviewReady = { mainExecutor.execute { if (!released) onPreviewReady() } },
+        onPreviewCrop = { bounds -> mainExecutor.execute { if (!released) onPreviewCrop(bounds) } },
     )
     private var owner: LifecycleOwner? = null
     private var provider: ProcessCameraProvider? = null
@@ -87,7 +91,15 @@ class PodcastCameraController(
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .build()
                 analyzer?.let { imageAnalysis.setAnalyzer(analysisExecutor, it) }
-                val camera = cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, cameraPreview, imageAnalysis)
+                val viewport = ViewPort.Builder(Rational(16, 9), this.targetRotation)
+                    .setScaleType(ViewPort.FILL_CENTER)
+                    .build()
+                val useCases = UseCaseGroup.Builder()
+                    .setViewPort(viewport)
+                    .addUseCase(cameraPreview)
+                    .addUseCase(imageAnalysis)
+                    .build()
+                val camera = cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, useCases)
                 try {
                     val cameraInfo = camera.cameraInfo
                     val sensorOrientation = cameraInfo.getSensorRotationDegrees(Surface.ROTATION_0)

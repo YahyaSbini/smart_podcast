@@ -96,6 +96,9 @@ class FaceSpeakerAnalyzer(
             .setRunningMode(RunningMode.VIDEO)
             .setNumFaces(2)
             .setOutputFaceBlendshapes(true)
+            .setMinFaceDetectionConfidence(0.35f)
+            .setMinFacePresenceConfidence(0.35f)
+            .setMinTrackingConfidence(0.35f)
             .build()
         return FaceLandmarker.createFromOptions(appContext, options).also {
             landmarker = it

@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
 internal class GlCropRenderer(
     private val animator: CropAnimator,
     private val onError: (Throwable) -> Unit,
-    private val onPreviewReady: () -> Unit,
+    private val onPreviewCrop: (NormalizedBounds) -> Unit,
 ) {
     private val thread = HandlerThread("PodcastCam-GL").apply { start() }
     private val handler = Handler(thread.looper)
@@ -43,7 +43,7 @@ internal class GlCropRenderer(
     private val inputs = mutableSetOf<Input>()
     private var activeInput: Input? = null
     private var preview = EGL14.EGL_NO_SURFACE
-    private var previewHasFrame = false
+    private var previewCrop: NormalizedBounds? = null
     private var encoder: EncoderOutput? = null
     private val dimension = IntArray(1)
     private val cameraTransform = FloatArray(16)
@@ -256,10 +256,11 @@ internal class GlCropRenderer(
             val bounds = animator.cropAt(now).toNormalizedBounds()
             if (preview != EGL14.EGL_NO_SURFACE) {
                 try {
-                    draw(input, preview, if (setupMode) WIDE else bounds, null)
-                    if (!previewHasFrame) {
-                        previewHasFrame = true
-                        onPreviewReady()
+                    val displayedCrop = if (setupMode) WIDE else bounds
+                    draw(input, preview, displayedCrop, null)
+                    if (previewCrop != displayedCrop) {
+                        previewCrop = displayedCrop
+                        onPreviewCrop(displayedCrop)
                     }
                 } catch (error: RuntimeException) {
                     destroyPreview()
@@ -366,7 +367,7 @@ internal class GlCropRenderer(
     private fun destroyPreview() {
         destroyWindow(preview)
         preview = EGL14.EGL_NO_SURFACE
-        previewHasFrame = false
+        previewCrop = null
     }
 
     private fun destroyEncoder() {

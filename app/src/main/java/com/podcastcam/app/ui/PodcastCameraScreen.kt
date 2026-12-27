@@ -56,6 +56,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -65,7 +67,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -76,6 +80,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.podcastcam.app.director.DetectedFace
 import com.podcastcam.app.model.CropRect
 import com.podcastcam.app.model.FramingConfig
 import com.podcastcam.app.model.ShotType
@@ -89,6 +94,7 @@ private val HostColor = Color(0xFF58E1EF)
 private val GuestColor = Color(0xFFFFC36B)
 private val Danger = Color(0xFFFF667A)
 private val ReadyColor = Color(0xFF9EE8AB)
+private val TalkingColor = Color(0xFF62FF8C)
 private val HudShape = RoundedCornerShape(14.dp)
 private val CameraPermissions = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
 
@@ -156,6 +162,7 @@ fun PodcastCameraScreen(model: PodcastViewModel = viewModel()) {
                 factory = { PreviewSurface(it) { surface, rotation -> model.setPreviewSurface(owner, surface, rotation) } },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (state.showFaceTracking) FaceCircles(state)
             if (state.isSetupMode) {
                 CropGuides(state.framingConfig) { shot, crop ->
                     if (shot == ShotType.HOST) model.updateHostCrop(crop) else model.updateGuestCrop(crop)
@@ -164,7 +171,16 @@ fun PodcastCameraScreen(model: PodcastViewModel = viewModel()) {
         }
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
             Column(Modifier.align(Alignment.TopCenter), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TopHud(state, model::setTransitionMode, model::toggleDiagnostics) { model.setSetupMode(true) }
+                TopHud(state, model::setTransitionMode, model::toggleDiagnostics, model::toggleFaceTracking) { model.setSetupMode(true) }
+                if (state.showFaceTracking) {
+                    val speaker = speakerBanner(state.hostFace != null, state.guestFace != null, state.hostSpeaking, state.guestSpeaking)
+                    val color = when (speaker) {
+                        SpeakerBanner.NONE -> GuestColor
+                        SpeakerBanner.SILENT -> Frost
+                        else -> TalkingColor
+                    }
+                    Box(Modifier.align(Alignment.CenterHorizontally)) { HudChip(speaker.text, color) }
+                }
                 if (state.diagnosticsVisible) DiagnosticsPill(state, model::startSimulation)
                 val banner = state.errorBanner ?: state.statusBanner
                 if (banner != null) {
@@ -182,6 +198,36 @@ fun PodcastCameraScreen(model: PodcastViewModel = viewModel()) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun FaceCircles(state: PodcastUiState) {
+    val crop = state.previewCrop ?: return
+    val textMeasurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+    Canvas(Modifier.fillMaxSize().clipToBounds()) {
+        fun drawFace(face: DetectedFace?, talking: Boolean, idleColor: Color, tag: String) {
+            val circle = face?.toPreviewCircle(crop, size.width, size.height) ?: return
+            val color = if (talking) TalkingColor else idleColor
+            val center = Offset(circle.x, circle.y)
+            drawCircle(Ink, circle.radius, center, style = Stroke(if (talking) 6.dp.toPx() else 4.dp.toPx()))
+            drawCircle(color, circle.radius, center, style = Stroke(if (talking) 4.dp.toPx() else 2.dp.toPx()))
+
+            val label = textMeasurer.measure(tag, labelStyle)
+            val paddingX = 6.dp.toPx()
+            val paddingY = 2.dp.toPx()
+            val width = label.size.width + 2 * paddingX
+            val height = label.size.height + 2 * paddingY
+            val left = (circle.x - width / 2).coerceIn(0f, (size.width - width).coerceAtLeast(0f))
+            val desiredTop = circle.y - circle.radius - height
+            val top = (if (desiredTop >= 0f) desiredTop else circle.y + circle.radius)
+                .coerceIn(0f, (size.height - height).coerceAtLeast(0f))
+            drawRoundRect(Ink, Offset(left, top), Size(width, height), CornerRadius(paddingX))
+            drawText(label, color = color, topLeft = Offset(left + paddingX, top + paddingY))
+        }
+        drawFace(state.hostFace, state.hostSpeaking, HostColor, if (state.hostSpeaking) "HOST • TALKING" else "HOST (L)")
+        drawFace(state.guestFace, state.guestSpeaking, GuestColor, if (state.guestSpeaking) "GUEST • TALKING" else "GUEST (R)")
     }
 }
 
@@ -217,6 +263,7 @@ private fun TopHud(
     state: PodcastUiState,
     onTransition: (TransitionMode) -> Unit,
     onDiagnostics: () -> Unit,
+    onTrack: () -> Unit,
     onSetup: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -229,7 +276,10 @@ private fun TopHud(
             HudChip("${if (state.manualOverride == null) "AUTO" else "MANUAL"} • ${state.currentShot.name}", Frost)
             Spacer(Modifier.weight(1f))
             Surface(color = Ink, shape = HudShape) {
-                ControlChoice("Diag", state.diagnosticsVisible, onDiagnostics)
+                Row {
+                    ControlChoice("Track", state.showFaceTracking, onTrack)
+                    ControlChoice("Diag", state.diagnosticsVisible, onDiagnostics)
+                }
             }
             Surface(color = Ink, shape = HudShape) {
                 Row {
