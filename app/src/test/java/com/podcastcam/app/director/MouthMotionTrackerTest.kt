@@ -26,10 +26,12 @@ class MouthMotionTrackerTest {
     }
 
     @Test
-    fun missingFaceOrReassignmentResetsMotionHistory() {
+    fun briefFaceLossPreservesHistoryButLongLossOrReassignmentResetsIt() {
         tracker.update(0, 0.3f, closed)
         assertEquals(0f, tracker.update(70, null, null))
-        assertEquals(0f, tracker.update(140, 0.3f, open))
+        assertTrue(tracker.update(140, 0.3f, open) > DirectorConfig().mouthThreshold)
         assertEquals(0f, tracker.update(210, 0.65f, closed))
+        assertEquals(0f, tracker.update(711, null, null))
+        assertEquals(0f, tracker.update(780, 0.65f, open))
     }
 }

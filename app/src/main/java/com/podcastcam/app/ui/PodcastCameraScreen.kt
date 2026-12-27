@@ -164,7 +164,8 @@ fun PodcastCameraScreen(model: PodcastViewModel = viewModel()) {
         }
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
             Column(Modifier.align(Alignment.TopCenter), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TopHud(state, model::setTransitionMode) { model.setSetupMode(true) }
+                TopHud(state, model::setTransitionMode, model::toggleDiagnostics) { model.setSetupMode(true) }
+                if (state.diagnosticsVisible) DiagnosticsPill(state, model::startSimulation)
                 val banner = state.errorBanner ?: state.statusBanner
                 if (banner != null) {
                     MessageBanner(banner, state.errorBanner != null, model::dismissBanner)
@@ -212,7 +213,12 @@ private fun PermissionPrompt(settingsNeeded: Boolean, onGrant: () -> Unit) {
 }
 
 @Composable
-private fun TopHud(state: PodcastUiState, onTransition: (TransitionMode) -> Unit, onSetup: () -> Unit) {
+private fun TopHud(
+    state: PodcastUiState,
+    onTransition: (TransitionMode) -> Unit,
+    onDiagnostics: () -> Unit,
+    onSetup: () -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             when (state.recordingState) {
@@ -222,6 +228,9 @@ private fun TopHud(state: PodcastUiState, onTransition: (TransitionMode) -> Unit
             }
             HudChip("${if (state.manualOverride == null) "AUTO" else "MANUAL"} • ${state.currentShot.name}", Frost)
             Spacer(Modifier.weight(1f))
+            Surface(color = Ink, shape = HudShape) {
+                ControlChoice("Diag", state.diagnosticsVisible, onDiagnostics)
+            }
             Surface(color = Ink, shape = HudShape) {
                 Row {
                     ControlChoice("Smooth", state.transitionMode == TransitionMode.SMOOTH) { onTransition(TransitionMode.SMOOTH) }
@@ -240,6 +249,39 @@ private fun TopHud(state: PodcastUiState, onTransition: (TransitionMode) -> Unit
             }
         }
         DeviceChips(state)
+    }
+}
+
+@Composable
+private fun DiagnosticsPill(state: PodcastUiState, onSimulate: () -> Unit) {
+    val host = state.hostFace
+    val guest = state.guestFace
+    val faceCount = (if (host != null) 1 else 0) + (if (guest != null) 1 else 0)
+    Surface(color = Ink.copy(alpha = 0.80f), shape = HudShape) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(
+                    "Faces: $faceCount  |  H: ${if (host != null) "yes" else "no"}  G: ${if (guest != null) "yes" else "no"}",
+                    style = MaterialTheme.typography.labelSmall, color = Frost,
+                )
+                Text(
+                    String.format(Locale.US, "Mouth H=%.2f G=%.2f | Mic=%.2f", host?.mouthActivity ?: 0f,
+                        guest?.mouthActivity ?: 0f, state.audioLevel),
+                    style = MaterialTheme.typography.labelSmall, color = Frost,
+                )
+                Text("Analysis frames: ${state.analysisFrames}", style = MaterialTheme.typography.labelSmall, color = Frost)
+                state.analyzerError?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = Danger)
+                }
+            }
+            TextButton(
+                onClick = onSimulate,
+                enabled = state.cameraReady && !state.isSetupMode &&
+                    state.recordingState == RecordingState.IDLE && !state.isSimulating,
+            ) {
+                Text(if (state.isSimulating) "Sim running…" else "Sim Test", color = if (state.isSimulating) Muted else HostColor)
+            }
+        }
     }
 }
 
@@ -324,7 +366,7 @@ private fun LiveControls(
             val recording = state.recordingState == RecordingState.RECORDING
             val saving = state.recordingState == RecordingState.FINALIZING
             Button(
-                onClick = recordOrStop, enabled = recording || (state.cameraReady && !saving),
+                onClick = recordOrStop, enabled = recording || (state.cameraReady && !saving && !state.isSimulating),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (recording) Frost else Danger,
                     contentColor = Color(0xFF261015),

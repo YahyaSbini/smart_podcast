@@ -211,13 +211,13 @@ internal class MouthMotionTracker {
 
     fun update(timestampMs: Long, centerX: Float?, openness: MouthOpenness?): Float {
         if (centerX == null || openness == null) {
-            previous = null
+            if (previous?.let { timestampMs - it.timestampMs > FACE_GAP_MS } == true) previous = null
             return 0f
         }
         val last = previous
         val elapsed = last?.let { timestampMs - it.timestampMs }
         val activity = if (
-            last == null || elapsed == null || elapsed !in 1L..300L || abs(centerX - last.centerX) > 0.18f
+            last == null || elapsed == null || elapsed !in 1L..FACE_GAP_MS || abs(centerX - last.centerX) > 0.18f
         ) {
             0f
         } else {
@@ -241,4 +241,8 @@ internal class MouthMotionTracker {
         val openness: MouthOpenness,
         val activity: Float,
     )
+
+    private companion object {
+        const val FACE_GAP_MS = 500L
+    }
 }

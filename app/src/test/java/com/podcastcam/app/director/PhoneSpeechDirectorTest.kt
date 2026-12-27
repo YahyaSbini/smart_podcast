@@ -60,4 +60,48 @@ class PhoneSpeechDirectorTest {
             assertEquals(if (time >= 3130L) ShotType.GUEST else ShotType.HOST, state.currentShot)
         }
     }
+
+    @Test
+    fun intermittentMouthMotionConfirmsEitherSpeaker() {
+        for (shot in listOf(ShotType.HOST, ShotType.GUEST)) {
+            val director = PhoneSpeechDirector()
+            val tracker = MouthMotionTracker()
+            for (frame in 0..12) {
+                val time = frame * 67L
+                val openness = if (frame % 6 == 1) 0.17f else 0.12f
+                val score = tracker.update(time, 0.3f, MouthOpenness(openness, openness))
+                director.onAudioLevel(time, 0.04f)
+                val state = director.update(time, if (shot == ShotType.HOST) score else 0f, if (shot == ShotType.GUEST) score else 0f)
+                assertEquals(if (time >= 667L) shot else ShotType.WIDE, state.currentShot)
+            }
+        }
+    }
+
+    @Test
+    fun singleMissingFaceFrameDoesNotRestartSpeechConfirmation() {
+        for (shot in listOf(ShotType.HOST, ShotType.GUEST)) {
+            val director = PhoneSpeechDirector()
+            val tracker = MouthMotionTracker()
+            for (frame in 0..10) {
+                val time = frame * 67L
+                val openness = if (frame % 2 == 0) 0.12f else 0.17f
+                val score = if (frame == 5) tracker.update(time, null, null)
+                    else tracker.update(time, 0.3f, MouthOpenness(openness, openness))
+                director.onAudioLevel(time, 0.04f)
+                val state = director.update(time, if (shot == ShotType.HOST) score else 0f, if (shot == ShotType.GUEST) score else 0f)
+                assertEquals(if (frame == 10) shot else ShotType.WIDE, state.currentShot)
+            }
+        }
+    }
+
+    @Test
+    fun staleMouthActivityExpiresEvenWithOngoingAudio() {
+        phone.onAudioLevel(0, 0.04f)
+        assertTrue(phone.update(0, 0.2f, 0f).hostSpeaking)
+        phone.onAudioLevel(330, 0.04f)
+        assertTrue(phone.update(330, 0f, 0f).hostSpeaking)
+        assertFalse(phone.update(331, Float.NaN, 0f).hostSpeaking)
+        phone.onAudioLevel(670, 0.04f)
+        assertEquals(ShotType.WIDE, phone.update(670, 0f, 0f).currentShot)
+    }
 }

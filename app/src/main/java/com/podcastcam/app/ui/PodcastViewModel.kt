@@ -10,8 +10,10 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.podcastcam.app.camera.PodcastCameraController
 import com.podcastcam.app.director.AudioMonitor
+import com.podcastcam.app.director.AutoSimulation
 import com.podcastcam.app.director.DetectedFace
 import com.podcastcam.app.director.DirectorState
+import com.podcastcam.app.director.DirectorStateMachine
 import com.podcastcam.app.director.FaceAnalysisResult
 import com.podcastcam.app.director.FaceSpeakerAnalyzer
 import com.podcastcam.app.director.PhoneSpeechDirector
@@ -50,6 +52,10 @@ data class PodcastUiState(
     val guestSpeaking: Boolean = false,
     val audioLevel: Float = 0f,
     val voiceDetected: Boolean = false,
+    val diagnosticsVisible: Boolean = false,
+    val analysisFrames: Long = 0,
+    val analyzerError: String? = null,
+    val isSimulating: Boolean = false,
     val statusBanner: String? = null,
     val errorBanner: String? = null,
 )
@@ -63,6 +69,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private var recordingSession: CameraSession? = null
     private var startedAtMs = 0L
     private var heartbeat: Job? = null
+    private var simulation: Job? = null
 
     fun setPreviewSurface(owner: LifecycleOwner, surface: Surface?, rotation: Int) {
         val live = session?.takeIf { it.owner === owner }
@@ -80,6 +87,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
 
     fun setSetupMode(enabled: Boolean) {
         if (mutableState.value.recordingState != RecordingState.IDLE) return
+        if (enabled && mutableState.value.isSimulating) setManualOverride(null)
         session?.camera?.setSetupMode(enabled)
         mutableState.update { it.copy(isSetupMode = enabled, statusBanner = null) }
     }
@@ -89,7 +97,40 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         mutableState.update { it.copy(transitionMode = mode) }
     }
 
-    fun setManualOverride(shot: ShotType?) = applyDirector(director.setManualOverride(shot))
+    fun setManualOverride(shot: ShotType?) {
+        stopSimulation()
+        applyDirector(director.setManualOverride(shot))
+    }
+
+    fun toggleDiagnostics() {
+        mutableState.update { it.copy(diagnosticsVisible = !it.diagnosticsVisible) }
+    }
+
+    fun startSimulation() {
+        val state = mutableState.value
+        if (session?.foreground != true || !state.cameraReady || state.isSetupMode ||
+            state.recordingState != RecordingState.IDLE || state.isSimulating
+        ) return
+
+        director = PhoneSpeechDirector()
+        mutableState.update { it.copy(isSimulating = true) }
+        simulation = viewModelScope.launch {
+            val replay = DirectorStateMachine()
+            val startedAt = SystemClock.elapsedRealtime()
+            for (elapsed in 0L..AutoSimulation.DURATION_MS step AutoSimulation.STEP_MS) {
+                delay(startedAt + elapsed - SystemClock.elapsedRealtime())
+                applyDirector(replay.update(AutoSimulation.inputAt(elapsed)))
+            }
+            simulation = null
+            mutableState.update { it.copy(isSimulating = false) }
+        }
+    }
+
+    private fun stopSimulation() {
+        simulation?.cancel()
+        simulation = null
+        mutableState.update { if (it.isSimulating) it.copy(isSimulating = false) else it }
+    }
 
     fun autoFrameFromDetectedFaces() {
         val state = mutableState.value
@@ -115,7 +156,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     fun startRecording() {
         val live = session ?: return
         val state = mutableState.value
-        if (!live.foreground || !state.cameraReady || state.isSetupMode || recordingSession != null) return
+        if (!live.foreground || !state.cameraReady || state.isSetupMode || state.isSimulating || recordingSession != null) return
         recordingSession = live
         try {
             live.monitor.stop()
@@ -173,7 +214,11 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
             getApplication(),
             onResult = { result -> viewModelScope.launch { acceptFaces(live, result) } },
             onError = { error -> viewModelScope.launch {
-                if (session === live) showError(error.message ?: "Face tracking is unavailable. Use manual shots.")
+                if (session === live) {
+                    val message = error.message ?: "Face tracking is unavailable. Use manual shots."
+                    mutableState.update { it.copy(analyzerError = message, hostFace = null, guestFace = null) }
+                    showError(message)
+                }
             } },
         )
         live.monitor = AudioMonitor(
@@ -187,6 +232,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
             override fun onDestroy(owner: LifecycleOwner) = disconnect(live)
         }
         session = live
+        mutableState.update { it.copy(analysisFrames = 0, analyzerError = null) }
         val state = mutableState.value
         live.camera.setSetupMode(state.isSetupMode)
         live.camera.setTransitionMode(state.transitionMode)
@@ -227,6 +273,7 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
     private fun pause(live: CameraSession) {
         if (session !== live) return
         live.foreground = false
+        stopSimulation()
         heartbeat?.cancel()
         heartbeat = null
         if (recordingSession === live) stopRecording()
@@ -276,9 +323,17 @@ class PodcastViewModel(application: Application) : AndroidViewModel(application)
         if (session !== live || !live.foreground) return
         val now = SystemClock.elapsedRealtime()
         mutableState.update {
-            it.copy(hostFace = result.hostFace, guestFace = result.guestFace, voiceDetected = director.hasRecentVoice(now))
+            it.copy(
+                hostFace = result.hostFace,
+                guestFace = result.guestFace,
+                voiceDetected = director.hasRecentVoice(now),
+                analysisFrames = it.analysisFrames + 1,
+                analyzerError = null,
+            )
         }
-        applyDirector(director.update(now, result.hostFace?.mouthActivity ?: 0f, result.guestFace?.mouthActivity ?: 0f))
+        if (!mutableState.value.isSimulating) {
+            applyDirector(director.update(now, result.hostFace?.mouthActivity ?: 0f, result.guestFace?.mouthActivity ?: 0f))
+        }
     }
 
     private fun applyDirector(state: DirectorState) {
